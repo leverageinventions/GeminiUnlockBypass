@@ -12,7 +12,7 @@ Instead of hooking obfuscated internal Google App classes that break on weekly u
 
 1. **Keyguard State Spoofing**: Hooks `KeyguardManager.isKeyguardLocked()`, `isDeviceLocked()`, and `inKeyguardRestrictedInputMode()` to return `false`.
 2. **Unlock Prompt Bypass**: Intercepts `KeyguardManager.requestDismissKeyguard()` and dispatches `KeyguardDismissCallback.onDismissSucceeded()` asynchronously on the main thread without invoking the system PIN or biometric bouncer.
-3. **Overlay Visibility Safeguard**: Hooks `Activity.onCreate()` strictly for Gemini's `FloatyActivity` to enforce `setShowWhenLocked(true)` and `setTurnScreenOn(true)`, keeping the floating assistant overlay above the lock screen while leaving full-screen Gemini (`MainActivity`) behind the lock screen.
+3. **Overlay Visibility Safeguard**: Hooks `Activity.onCreate()`, `Activity.setShowWhenLocked()`, `Activity.setTurnScreenOn()`, and `Window.setFlags()` strictly for Gemini's `FloatyActivity` so the floating assistant overlay stays above the lock screen even when the app thinks the device is unlocked, while leaving full-screen Gemini (`MainActivity`) behind the lock screen.
 
 ## Features
 
@@ -32,9 +32,9 @@ Instead of hooking obfuscated internal Google App classes that break on weekly u
 
 ## Installation
 
-1. Download `GeminiUnlockBypass-v1.0.0.apk` from **Releases** (or **Actions -> Artifacts**).
+1. Download the latest `GeminiUnlockBypass-vX.Y.Z.apk` from **Releases** (or **Actions -> Artifacts**).
 2. Install the APK.
-3. Open Vector / LSPosed -> **Modules** -> **Gemini Unlock Bypass**, enable the module, and ensure only **Google** (`com.google.android.googlequicksearchbox`) is checked in the scope.
+3. Open Vector / LSPosed -> **Modules** -> **Gemini Unlock Bypass**, unhide **System apps** if needed, enable the module, and ensure only **Google** (`com.google.android.googlequicksearchbox`) is checked in the scope.
 4. Force-stop the **Google** app (no reboot required).
 
 ## Building from Source
