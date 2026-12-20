@@ -8,14 +8,15 @@ Even with lock-screen Gemini settings enabled, the Google App restricts many voi
 
 ## How It Works
 
-Instead of hooking obfuscated internal Google App classes that break on weekly updates, **Gemini Unlock Bypass** hooks only stable, public Android Framework APIs inside Google App processes (`main`, `:interactor`, `:search`):
+Instead of hooking obfuscated internal Google App classes that break on weekly updates, **Gemini Unlock Bypass** hooks only stable, public Android Framework APIs inside Google App processes (`main`, `:interactor`, `:search`). Whenever the device is genuinely unlocked, all hooks remain completely passive so the Google App behaves 100% natively. When the keyguard is actually active:
 
 1. **Keyguard State Spoofing**: Hooks `KeyguardManager.isKeyguardLocked()`, `isDeviceLocked()`, and `inKeyguardRestrictedInputMode()` to return `false`.
 2. **Unlock Prompt Bypass**: Intercepts `KeyguardManager.requestDismissKeyguard()` and dispatches `KeyguardDismissCallback.onDismissSucceeded()` asynchronously on the main thread without invoking the system PIN or biometric bouncer.
-3. **Overlay Visibility Safeguard**: Hooks `Activity.onCreate()`, `Activity.setShowWhenLocked()`, `Activity.setTurnScreenOn()`, and `Window.setFlags()` strictly for Gemini's `FloatyActivity` so the floating assistant overlay stays above the lock screen even when the app thinks the device is unlocked, while leaving full-screen Gemini (`MainActivity`) behind the lock screen.
+3. **Clean Lock-Screen Presentation**: Hooks `Activity.onCreate()`, `setShowWhenLocked()`, `setTurnScreenOn()`, `setTranslucent()`, and `Window.setFlags()` strictly for Gemini's `FloatyActivity` to enforce an opaque, wallpaper-backed lock-screen overlay (`FLAG_SHOW_WHEN_LOCKED`, `FLAG_TURN_SCREEN_ON`, `FLAG_SHOW_WALLPAPER`), occluding AOD and the lock-screen UI just like stock Google App while keeping full-screen Gemini (`MainActivity`) behind the lock screen.
 
 ## Features
 
+- **Zero Interference While Unlocked**: Checks the real Android keyguard state internally and leaves normal unlocked Google App behavior completely untouched.
 - **Update-Resilient**: Relies strictly on public Android Framework APIs with zero obfuscated Google App signatures.
 - **Minimal Scope**: Scoped exclusively to `com.google.android.googlequicksearchbox` — zero hooks in `system_server` or banking/third-party apps.
 - **Lightweight & Zero Permissions**: Headless module with no background services, no UI bloat, and no Android runtime permissions.
