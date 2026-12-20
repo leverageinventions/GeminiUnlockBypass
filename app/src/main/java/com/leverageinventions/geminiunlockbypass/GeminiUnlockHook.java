@@ -2,9 +2,13 @@ package com.leverageinventions.geminiunlockbypass;
 
 import android.app.Activity;
 import android.app.KeyguardManager;
+import android.content.Context;
+import android.content.ContextWrapper;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Window;
+import android.view.WindowManager;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -20,7 +24,8 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  * Hooks only public Android Framework APIs so it remains resilient across weekly Google App updates:
  * 1. Reports an unlocked state from KeyguardManager lock-query methods.
  * 2. Intercepts KeyguardManager.requestDismissKeyguard and invokes onDismissSucceeded asynchronously.
- * 3. Forces setShowWhenLocked(true) and setTurnScreenOn(true) on Gemini FloatyActivity only.
+ * 3. Enforces and protects showWhenLocked / turnScreenOn on Gemini FloatyActivity so the overlay
+ *    cannot be pushed behind the lock screen when the app sees an unlocked keyguard state.
  */
 public final class GeminiUnlockHook implements IXposedHookLoadPackage {
 
@@ -29,6 +34,11 @@ public final class GeminiUnlockHook implements IXposedHookLoadPackage {
     private static final String FLOATY_ACTIVITY_CLASS =
             "com.google.android.apps.search.assistant.surfaces.voice.robin.ui.floaty.activity.FloatyActivity";
     private static final String FLOATY_ACTIVITY_SUFFIX = ".FloatyActivity";
+
+    @SuppressWarnings("deprecation")
+    private static final int LOCKSCREEN_WINDOW_FLAGS =
+            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                    | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON;
 
     // Limit diagnostic log entries per hooked method per process to prevent log flooding.
     private static final int MAX_LOGS_PER_METHOD = 15;
@@ -117,6 +127,7 @@ public final class GeminiUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookFloatyActivityVisibility(final String processName) {
+        // 1. Enforce lock-screen visibility on FloatyActivity creation.
         try {
             XposedBridge.hookAllMethods(Activity.class, "onCreate", new XC_MethodHook() {
                 @Override
@@ -126,26 +137,106 @@ public final class GeminiUnlockHook implements IXposedHookLoadPackage {
                     }
 
                     final Activity activity = (Activity) param.thisObject;
-                    final String className = activity.getClass().getName();
-
-                    if (!isTargetFloatyActivity(className)) {
+                    if (!isTargetFloatyActivity(activity.getClass().getName())) {
                         return;
                     }
 
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                        try {
-                            activity.setShowWhenLocked(true);
-                            activity.setTurnScreenOn(true);
-                            logThrottled(processName, "FloatyActivity.onCreate", "Applied showWhenLocked and turnScreenOn");
-                        } catch (Throwable windowError) {
-                            XposedBridge.log(TAG + " Failed to apply lock screen flags on " + className + ": " + windowError.getMessage());
-                        }
-                    }
+                    applyLockScreenVisibility(activity, processName);
                 }
             });
         } catch (Throwable t) {
             XposedBridge.log(TAG + " Failed to hook Activity.onCreate: " + t.getMessage());
         }
+
+        // 2. Prevent FloatyActivity from disabling showWhenLocked / turnScreenOn after onCreate.
+        final String[] activityGuardMethods = {
+                "setShowWhenLocked",
+                "setTurnScreenOn"
+        };
+        for (final String methodName : activityGuardMethods) {
+            try {
+                XposedBridge.hookAllMethods(Activity.class, methodName, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(final MethodHookParam param) {
+                        if (!(param.thisObject instanceof Activity) || param.args == null || param.args.length < 1) {
+                            return;
+                        }
+
+                        final Activity activity = (Activity) param.thisObject;
+                        if (!isTargetFloatyActivity(activity.getClass().getName())) {
+                            return;
+                        }
+
+                        if (Boolean.FALSE.equals(param.args[0])) {
+                            param.args[0] = Boolean.TRUE;
+                            logThrottled(processName, methodName, "Blocked false on FloatyActivity -> forced true");
+                        }
+                    }
+                });
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + " Failed to hook Activity." + methodName + ": " + t.getMessage());
+            }
+        }
+
+        // 3. Prevent Window.setFlags / Window.clearFlags from stripping lock-screen flags on FloatyActivity.
+        try {
+            XposedBridge.hookAllMethods(Window.class, "setFlags", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(final MethodHookParam param) {
+                    if (!(param.thisObject instanceof Window) || param.args == null || param.args.length < 2) {
+                        return;
+                    }
+                    if (!(param.args[0] instanceof Integer) || !(param.args[1] instanceof Integer)) {
+                        return;
+                    }
+
+                    final Window window = (Window) param.thisObject;
+                    final Activity activity = extractActivity(window.getContext());
+                    if (activity == null || !isTargetFloatyActivity(activity.getClass().getName())) {
+                        return;
+                    }
+
+                    final int flags = (Integer) param.args[0];
+                    final int mask = (Integer) param.args[1];
+                    final int clearedLockFlags = (mask & LOCKSCREEN_WINDOW_FLAGS) & (~flags);
+                    if (clearedLockFlags != 0) {
+                        param.args[0] = flags | clearedLockFlags;
+                        logThrottled(processName, "Window.setFlags", "Blocked clearing lockscreen flags on FloatyActivity");
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + " Failed to hook Window.setFlags: " + t.getMessage());
+        }
+    }
+
+    private void applyLockScreenVisibility(final Activity activity, final String processName) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            try {
+                activity.setShowWhenLocked(true);
+                activity.setTurnScreenOn(true);
+                final Window window = activity.getWindow();
+                if (window != null) {
+                    window.addFlags(LOCKSCREEN_WINDOW_FLAGS);
+                }
+                logThrottled(processName, "FloatyActivity.onCreate", "Applied showWhenLocked and turnScreenOn");
+            } catch (Throwable windowError) {
+                XposedBridge.log(TAG + " Failed to apply lock screen flags: " + windowError.getMessage());
+            }
+        }
+    }
+
+    private Activity extractActivity(final Context context) {
+        Context current = context;
+        int depth = 0;
+        while (current instanceof ContextWrapper && depth < 10) {
+            if (current instanceof Activity) {
+                return (Activity) current;
+            }
+            current = ((ContextWrapper) current).getBaseContext();
+            depth++;
+        }
+        return current instanceof Activity ? (Activity) current : null;
     }
 
     private boolean isTargetFloatyActivity(final String className) {
