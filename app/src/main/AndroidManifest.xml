@@ -3,6 +3,7 @@
 
     <application
         android:label="Gemini Unlock Bypass"
+        android:icon="@mipmap/ic_launcher_adaptive"
         android:allowBackup="false">
 
         <meta-data
