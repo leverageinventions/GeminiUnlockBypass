@@ -8,11 +8,11 @@ Even with lock-screen Gemini settings enabled, the Google App restricts many voi
 
 ## How It Works
 
-Instead of hooking obfuscated internal Google App classes that break on weekly updates, **Gemini Unlock Bypass** hooks only stable, public Android Framework APIs inside Google App processes (`main`, `:interactor`, `:search`). Whenever the device is genuinely unlocked, all hooks remain completely passive so the Google App behaves 100% natively. When the keyguard is actually active:
+Instead of hooking obfuscated internal Google App classes that break on weekly updates, **Gemini Unlock Bypass** hooks only stable, public Android Framework APIs inside Google App processes (`:search` / main), while intentionally leaving `:interactor` untouched. Whenever the device is genuinely unlocked, all hooks remain completely passive so the Google App behaves 100% natively. When the keyguard is actually active:
 
-1. **Keyguard State Spoofing**: Hooks `KeyguardManager.isKeyguardLocked()`, `isDeviceLocked()`, and `inKeyguardRestrictedInputMode()` to return `false`.
-2. **Unlock Prompt Bypass**: Intercepts `KeyguardManager.requestDismissKeyguard()` and dispatches `KeyguardDismissCallback.onDismissSucceeded()` asynchronously on the main thread without invoking the system PIN or biometric bouncer.
-3. **Clean Lock-Screen Presentation**: Hooks `Activity.onCreate()`, `setShowWhenLocked()`, `setTurnScreenOn()`, `setTranslucent()`, and `Window.setFlags()` strictly for Gemini's `FloatyActivity` to enforce an opaque, wallpaper-backed lock-screen overlay (`FLAG_SHOW_WHEN_LOCKED`, `FLAG_TURN_SCREEN_ON`, `FLAG_SHOW_WALLPAPER`), occluding AOD and the lock-screen UI just like stock Google App while keeping full-screen Gemini (`MainActivity`) behind the lock screen.
+1. **Native Lock-Screen Launch**: Leaves `:interactor` untouched and lets `FloatyActivity.onCreate()` read the real lock state via `Instrumentation.callActivityOnCreate()`, preserving Google's stock clean-wallpaper keyguard occlusion (no AOD clock or lock-screen buttons behind the overlay).
+2. **Keyguard State Spoofing**: After `FloatyActivity.onCreate()` completes, hooks `KeyguardManager.isKeyguardLocked()`, `isDeviceLocked()`, and `inKeyguardRestrictedInputMode()` in `:search` to return `false`.
+3. **Unlock Prompt Bypass & Visibility Guards**: Intercepts `KeyguardManager.requestDismissKeyguard()` to invoke `KeyguardDismissCallback.onDismissSucceeded()` asynchronously without triggering the system bouncer, and prevents `FloatyActivity` from clearing `showWhenLocked`, `turnScreenOn`, or `FLAG_SHOW_WALLPAPER` while keeping full-screen Gemini (`MainActivity`) behind the lock screen.
 
 ## Features
 
