@@ -10,7 +10,7 @@ Even with lock-screen Gemini settings enabled, the Google App restricts many voi
 
 Instead of hooking obfuscated internal Google App classes that break on weekly updates, **Gemini Unlock Bypass** hooks only stable, public Android Framework APIs inside Google App processes (`:search` / main), while intentionally leaving `:interactor` untouched. Whenever the device is genuinely unlocked, all hooks remain completely passive so the Google App behaves 100% natively. When the keyguard is actually active:
 
-1. **Native Lock-Screen Launch**: Leaves `:interactor` untouched and lets `FloatyActivity.onCreate()` read the real lock state via `Instrumentation.callActivityOnCreate()`, preserving Google's stock clean-wallpaper keyguard occlusion (no AOD clock or lock-screen buttons behind the overlay).
+1. **Native Lock-Screen Launch**: Leaves `:interactor` untouched and lets `FloatyActivity` read the real lock state on the main thread from `Instrumentation.callActivityOnCreate()` until `Activity.onWindowFocusChanged(true)`, preserving Google's stock clean-wallpaper keyguard occlusion across both cold starts and warm launches.
 2. **Keyguard State Spoofing**: After `FloatyActivity.onCreate()` completes, hooks `KeyguardManager.isKeyguardLocked()`, `isDeviceLocked()`, and `inKeyguardRestrictedInputMode()` in `:search` to return `false`.
 3. **Unlock Prompt Bypass & Visibility Guards**: Intercepts `KeyguardManager.requestDismissKeyguard()` to invoke `KeyguardDismissCallback.onDismissSucceeded()` asynchronously without triggering the system bouncer, and prevents `FloatyActivity` from clearing `showWhenLocked`, `turnScreenOn`, or `FLAG_SHOW_WALLPAPER` while keeping full-screen Gemini (`MainActivity`) behind the lock screen.
 
@@ -40,7 +40,7 @@ Instead of hooking obfuscated internal Google App classes that break on weekly u
 
 ## Building from Source
 
-This repository includes `.github/workflows/build.yml` configured for manual runs (`workflow_dispatch`) using JDK 17 and Gradle 8.11.1 (`gradle assembleRelease --no-daemon`).
+This repository includes `.github/workflows/build.yml` configured for manual runs (`workflow_dispatch`) using JDK 17 and Gradle 8.11.1 (`gradle assembleRelease --no-daemon`). Leaving the `version_name` input blank automatically bumps the patch version and `versionCode` in `app/build.gradle.kts` and commits the update; entering a custom version (e.g. `1.1.0`) overrides it and subsequent blank runs continue incrementing from that version.
 
 To sign release builds consistently across updates, configure these repository secrets under **Settings -> Secrets and variables -> Actions**:
 
