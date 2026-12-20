@@ -1,11 +1,18 @@
-name: Build GeminiUnlockBypass APK
+name: Build Release APK
 
 on:
-  # push:
-  #   branches: [ "main", "master" ]
-  #   paths:
-  #     - "app/**"
   workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Version override (leave blank to auto-bump patch, e.g. 1.0.4 -> 1.0.5)"
+        required: false
+        default: ""
+        type: string
+  # push:
+  #   branches: [ "main" ]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -15,43 +22,93 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Resolve and bump version
+        env:
+          INPUT_VERSION: ${{ inputs.version_name }}
+        run: |
+          python3 - << 'PYEOF'
+          import os, re
+          from pathlib import Path
+
+          gradle_file = Path("app/build.gradle.kts")
+          content = gradle_file.read_text(encoding="utf-8")
+
+          code_match = re.search(r'versionCode\s*=\s*(\d+)', content)
+          name_match = re.search(r'versionName\s*=\s*"([^"]+)"', content)
+          if not code_match or not name_match:
+              raise SystemExit("Could not locate versionCode/versionName in app/build.gradle.kts")
+
+          current_code = int(code_match.group(1))
+          current_name = name_match.group(1).strip()
+          override = os.environ.get("INPUT_VERSION", "").strip().lstrip("vV")
+
+          if override:
+              if not re.fullmatch(r'\d+\.\d+\.\d+', override):
+                  raise SystemExit(f"Invalid version_name '{override}'. Expected format X.Y.Z (e.g. 1.1.0)")
+              new_name = override
+          else:
+              parts = current_name.split(".")
+              if len(parts) != 3 or not all(p.isdigit() for p in parts):
+                  raise SystemExit(f"Cannot auto-bump non-semver versionName '{current_name}'")
+              parts[2] = str(int(parts[2]) + 1)
+              new_name = ".".join(parts)
+
+          new_code = current_code + 1
+          updated = re.sub(r'versionCode\s*=\s*\d+', f'versionCode = {new_code}', content, count=1)
+          updated = re.sub(r'versionName\s*=\s*"[^"]+"', f'versionName = "{new_name}"', updated, count=1)
+          gradle_file.write_text(updated, encoding="utf-8")
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+              env_file.write(f"VERSION_NAME={new_name}" + chr(10))
+              env_file.write(f"VERSION_CODE={new_code}" + chr(10))
+
+          print(f"Bumped version: {current_name} ({current_code}) -> {new_name} ({new_code})")
+          PYEOF
+
+      - name: Commit bumped version to repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/build.gradle.kts
+          git diff --cached --quiet || git commit -m "chore: bump version to v${VERSION_NAME}"
+          git push
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
-          distribution: 'temurin'
+          java-version: "17"
+          distribution: "temurin"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.11.1'
+          gradle-version: "8.11.1"
 
-      - name: Read Version Name
-        run: |
-          VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
-          echo "APK_NAME=GeminiUnlockBypass-v${VERSION_NAME}.apk" >> $GITHUB_ENV
-
-      - name: Decode Keystore
+      - name: Decode Release Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release.keystore"
+            echo "$KEYSTORE_BASE64" | base64 -d > "${{ runner.temp }}/release.keystore"
             echo "KEYSTORE_FILE=${{ runner.temp }}/release.keystore" >> $GITHUB_ENV
           fi
 
-      - name: Build Signed Release APK
+      - name: Build Release APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          gradle assembleRelease --no-daemon
-          mv app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/${APK_NAME}"
+        run: gradle assembleRelease --no-daemon
 
-      - name: Upload APK artifact
+      - name: Rename APK
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          mkdir -p dist
+          cp "$APK_PATH" "dist/GeminiUnlockBypass-v${VERSION_NAME}.apk"
+
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: GeminiUnlockBypass-APK
-          path: app/build/outputs/apk/release/${{ env.APK_NAME }}
-          if-no-files-found: error
+          path: dist/GeminiUnlockBypass-v*.apk
+          retention-days: 30
