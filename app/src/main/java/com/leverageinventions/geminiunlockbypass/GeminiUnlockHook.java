@@ -52,8 +52,6 @@ public final class GeminiUnlockHook implements IXposedHookLoadPackage {
                     | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
                     | WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER;
 
-    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
-
     // Thread-local guard used to query the real Android keyguard state internally.
     private static final ThreadLocal<Boolean> BYPASS_KEYGUARD_HOOK = new ThreadLocal<>();
 
@@ -154,7 +152,7 @@ public final class GeminiUnlockHook implements IXposedHookLoadPackage {
 
                     if (dismissCallback != null) {
                         final KeyguardManager.KeyguardDismissCallback callbackToInvoke = dismissCallback;
-                        MAIN_HANDLER.post(new Runnable() {
+                        postToMainThread(new Runnable() {
                             @Override
                             public void run() {
                                 try {
@@ -231,7 +229,7 @@ public final class GeminiUnlockHook implements IXposedHookLoadPackage {
                         return;
                     }
 
-                    MAIN_HANDLER.post(new Runnable() {
+                    postToMainThread(new Runnable() {
                         @Override
                         public void run() {
                             if (pendingFloatyActivityId == activityId) {
@@ -355,6 +353,15 @@ public final class GeminiUnlockHook implements IXposedHookLoadPackage {
             }
         } catch (Throwable windowError) {
             XposedBridge.log(TAG + " Failed to reinforce FloatyActivity lock-screen visibility: " + windowError.getMessage());
+        }
+    }
+
+    private void postToMainThread(final Runnable action) {
+        final Looper mainLooper = Looper.getMainLooper();
+        if (mainLooper != null) {
+            new Handler(mainLooper).post(action);
+        } else {
+            action.run();
         }
     }
 
