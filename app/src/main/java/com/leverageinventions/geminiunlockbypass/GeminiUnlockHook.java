@@ -1,6 +1,7 @@
 package com.leverageinventions.geminiunlockbypass;
 
 import android.app.Activity;
+import android.app.Instrumentation;
 import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.ContextWrapper;
@@ -22,19 +23,22 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  * Xposed / LSPosed / Vector module scoped exclusively to the Google App.
  *
  * Hooks only public Android Framework APIs and remains completely passive whenever the device is
- * genuinely unlocked. When the keyguard is actually active:
- * 1. Reports an unlocked state from KeyguardManager lock-query methods.
- * 2. Intercepts KeyguardManager.requestDismissKeyguard and invokes onDismissSucceeded asynchronously.
- * 3. Configures Gemini FloatyActivity as an opaque, wallpaper-backed lock-screen overlay so it
- *    occludes AOD and the lock-screen UI while staying visible above the keyguard.
+ * genuinely unlocked. To preserve Google's native clean-wallpaper lock-screen presentation:
+ * 1. Leaves the :interactor process untouched so hotword detection launches FloatyActivity in
+ *    native lock-screen mode (occluding AOD and the lock-screen UI automatically).
+ * 2. Allows FloatyActivity.onCreate to read the real lock state while initializing its window.
+ * 3. Spoofs KeyguardManager lock queries and intercepts requestDismissKeyguard in :search so
+ *    Gemini executes voice commands and personal results without prompting to unlock.
  */
 public final class GeminiUnlockHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "[GeminiUnlockBypass]";
     private static final String TARGET_PACKAGE = "com.google.android.googlequicksearchbox";
+    private static final String INTERACTOR_PROCESS_SUFFIX = ":interactor";
     private static final String FLOATY_ACTIVITY_CLASS =
             "com.google.android.apps.search.assistant.surfaces.voice.robin.ui.floaty.activity.FloatyActivity";
     private static final String FLOATY_ACTIVITY_SUFFIX = ".FloatyActivity";
+    private static final String EXTRA_LOCKED_CREATE = "gub_locked_create";
 
     @SuppressWarnings("deprecation")
     private static final int LOCKSCREEN_WINDOW_FLAGS =
@@ -42,8 +46,11 @@ public final class GeminiUnlockHook implements IXposedHookLoadPackage {
                     | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
                     | WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER;
 
-    // Thread-local re-entrancy guard used to query the real Android keyguard state internally.
+    // Thread-local guard used to query the real Android keyguard state internally.
     private static final ThreadLocal<Boolean> BYPASS_KEYGUARD_HOOK = new ThreadLocal<>();
+
+    // Thread-local guard active during FloatyActivity.onCreate so Google's own lock-screen UI initializes natively.
+    private static final ThreadLocal<Boolean> IN_FLOATY_CREATE = new ThreadLocal<>();
 
     // Limit diagnostic log entries per hooked method per process to prevent log flooding.
     private static final int MAX_LOGS_PER_METHOD = 15;
@@ -56,6 +63,11 @@ public final class GeminiUnlockHook implements IXposedHookLoadPackage {
         }
 
         final String processName = lpparam.processName != null ? lpparam.processName : TARGET_PACKAGE;
+        if (processName.endsWith(INTERACTOR_PROCESS_SUFFIX)) {
+            XposedBridge.log(TAG + " Skipping :interactor process to preserve native lock-screen launch");
+            return;
+        }
+
         XposedBridge.log(TAG + " Loaded in process: " + processName);
 
         hookKeyguardLockState(processName);
@@ -75,7 +87,8 @@ public final class GeminiUnlockHook implements IXposedHookLoadPackage {
                 XposedBridge.hookAllMethods(KeyguardManager.class, methodName, new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(final MethodHookParam param) {
-                        if (Boolean.TRUE.equals(BYPASS_KEYGUARD_HOOK.get())) {
+                        if (Boolean.TRUE.equals(BYPASS_KEYGUARD_HOOK.get())
+                                || Boolean.TRUE.equals(IN_FLOATY_CREATE.get())) {
                             return;
                         }
                         if (!(param.thisObject instanceof KeyguardManager)) {
@@ -149,31 +162,42 @@ public final class GeminiUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookFloatyActivityVisibility(final String processName) {
-        // 1. Apply clean wallpaper-backed lock-screen occlusion only when the device is actually locked.
+        // 1. Wrap FloatyActivity.onCreate via Instrumentation so the entire subclass onCreate sees
+        //    the real lock state (preserving stock clean-wallpaper occlusion), then lock in visibility.
         try {
-            XposedBridge.hookAllMethods(Activity.class, "onCreate", new XC_MethodHook() {
+            XposedBridge.hookAllMethods(Instrumentation.class, "callActivityOnCreate", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(final MethodHookParam param) {
+                    if (param.args == null || param.args.length < 1 || !(param.args[0] instanceof Activity)) {
+                        return;
+                    }
+
+                    final Activity activity = (Activity) param.args[0];
+                    if (!isTargetFloatyActivity(activity.getClass().getName()) || !isActuallyLocked(activity)) {
+                        return;
+                    }
+
+                    IN_FLOATY_CREATE.set(Boolean.TRUE);
+                    param.setObjectExtra(EXTRA_LOCKED_CREATE, Boolean.TRUE);
+                }
+
                 @Override
                 protected void afterHookedMethod(final MethodHookParam param) {
-                    if (!(param.thisObject instanceof Activity)) {
+                    if (!Boolean.TRUE.equals(param.getObjectExtra(EXTRA_LOCKED_CREATE))) {
                         return;
                     }
 
-                    final Activity activity = (Activity) param.thisObject;
-                    if (!isTargetFloatyActivity(activity.getClass().getName())) {
-                        return;
+                    IN_FLOATY_CREATE.remove();
+                    if (param.args != null && param.args.length >= 1 && param.args[0] instanceof Activity) {
+                        ensureLockScreenVisibility((Activity) param.args[0], processName);
                     }
-                    if (!isActuallyLocked(activity)) {
-                        return;
-                    }
-
-                    applyLockScreenPresentation(activity, processName);
                 }
             });
         } catch (Throwable t) {
-            XposedBridge.log(TAG + " Failed to hook Activity.onCreate: " + t.getMessage());
+            XposedBridge.log(TAG + " Failed to hook Instrumentation.callActivityOnCreate: " + t.getMessage());
         }
 
-        // 2. While locked, prevent FloatyActivity from disabling showWhenLocked or turnScreenOn.
+        // 2. While locked, prevent FloatyActivity from disabling showWhenLocked or turnScreenOn after onCreate.
         final String[] forceTrueMethods = {
                 "setShowWhenLocked",
                 "setTurnScreenOn"
@@ -204,34 +228,7 @@ public final class GeminiUnlockHook implements IXposedHookLoadPackage {
             }
         }
 
-        // 3. While locked, prevent FloatyActivity from switching back to translucent (which exposes AOD/keyguard).
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                XposedBridge.hookAllMethods(Activity.class, "setTranslucent", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(final MethodHookParam param) {
-                        if (param.args == null || param.args.length < 1 || !Boolean.TRUE.equals(param.args[0])) {
-                            return;
-                        }
-                        if (!(param.thisObject instanceof Activity)) {
-                            return;
-                        }
-
-                        final Activity activity = (Activity) param.thisObject;
-                        if (!isTargetFloatyActivity(activity.getClass().getName()) || !isActuallyLocked(activity)) {
-                            return;
-                        }
-
-                        param.args[0] = Boolean.FALSE;
-                        logThrottled(processName, "setTranslucent", "Blocked true while locked -> forced false");
-                    }
-                });
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + " Failed to hook Activity.setTranslucent: " + t.getMessage());
-            }
-        }
-
-        // 4. While locked, prevent Window.setFlags / Window.clearFlags from stripping lock-screen or wallpaper flags.
+        // 3. While locked, prevent Window.setFlags / Window.clearFlags from stripping lock-screen or wallpaper flags.
         try {
             XposedBridge.hookAllMethods(Window.class, "setFlags", new XC_MethodHook() {
                 @Override
@@ -268,14 +265,11 @@ public final class GeminiUnlockHook implements IXposedHookLoadPackage {
         }
     }
 
-    private void applyLockScreenPresentation(final Activity activity, final String processName) {
+    private void ensureLockScreenVisibility(final Activity activity, final String processName) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 activity.setShowWhenLocked(true);
                 activity.setTurnScreenOn(true);
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                activity.setTranslucent(false);
             }
             final Window window = activity.getWindow();
             if (window != null) {
@@ -284,10 +278,10 @@ public final class GeminiUnlockHook implements IXposedHookLoadPackage {
             logThrottled(
                     processName,
                     "FloatyActivity.onCreate",
-                    "Applied showWhenLocked, turnScreenOn, opaque occlusion, and wallpaper backdrop"
+                    "Preserved native lock-screen init and reinforced showWhenLocked/wallpaper flags"
             );
         } catch (Throwable windowError) {
-            XposedBridge.log(TAG + " Failed to configure FloatyActivity lock-screen presentation: " + windowError.getMessage());
+            XposedBridge.log(TAG + " Failed to reinforce FloatyActivity lock-screen visibility: " + windowError.getMessage());
         }
     }
 
