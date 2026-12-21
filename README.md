@@ -1,5 +1,10 @@
 # Gemini Unlock Bypass
 
+[![Latest Release](https://img.shields.io/github/v/release/leverageinventions/GeminiUnlockBypass?style=flat-square)](https://github.com/leverageinventions/GeminiUnlockBypass/releases)
+[![Build APK](https://img.shields.io/github/actions/workflow/status/leverageinventions/GeminiUnlockBypass/build.yml?style=flat-square&label=build)](https://github.com/leverageinventions/GeminiUnlockBypass/actions)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)](https://github.com/leverageinventions/GeminiUnlockBypass/blob/main/LICENSE)
+[![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/leverageinventions/GeminiUnlockBypass/releases)
+
 A lightweight Xposed / LSPosed / Vector module scoped exclusively to the Google App (`com.google.android.googlequicksearchbox`) that enables Gemini voice commands, custom instructions, and personal results while keeping the device genuinely locked.
 
 ## The Problem
